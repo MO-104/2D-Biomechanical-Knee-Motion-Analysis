@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KneeKinematics 2D — Biomechanical Motion Analysis Workstation</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="/static/vendor/plotly.min.js"></script>
+</head>
+<body>
+  <!-- TOP WORKSTATION HEADER -->
+  <header class="topbar">
+    <div class="brand-block">
+      <div class="brand-emblem">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+          <circle cx="15" cy="4.5" r="2.5" stroke="#00E5FF" stroke-width="2"/>
+          <circle cx="9.5" cy="12" r="2.8" stroke="#10B981" stroke-width="2"/>
+          <circle cx="14" cy="19.5" r="2.5" stroke="#F59E0B" stroke-width="2"/>
+          <line x1="13.8" y1="6.7" x2="10.7" y2="9.7" stroke="#00E5FF" stroke-width="2"/>
+          <line x1="10.8" y1="14.4" x2="12.8" y2="17.3" stroke="#10B981" stroke-width="2"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">KNEE-KINEMATICS <span class="accent">2D</span></div>
+        <div class="brand-subtitle">Sagittal Optical Marker Biomechanical Analysis System</div>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="control-group">
+        <label for="detectorModeSelect" class="ctrl-label">Marker Type</label>
+        <select id="detectorModeSelect" class="ctrl-select" title="Physical marker visual detection mode">
+          <option value="auto" selected>Auto-Detect (All Modalities)</option>
+          <option value="fiducial_dark">Dark-on-White Fiducial</option>
+          <option value="colored_sticker">Colored Sticker</option>
+          <option value="bright_reflective">Reflective / Bright</option>
+        </select>
+      </div>
+
+      <div class="control-group">
+        <label for="cutoffInput" class="ctrl-label">Filter (Hz)</label>
+        <input id="cutoffInput" type="number" class="ctrl-input-num" value="6.0" min="1.5" max="20" step="0.5" title="Zero-phase Butterworth low-pass cutoff frequency (Hz)" />
+      </div>
+
+      <label class="btn btn-primary" for="videoFileInput">
+        <span>Upload Video (MP4 / AVI / MOV)</span>
+        <input id="videoFileInput" type="file" accept=".mp4,.avi,.mov,video/mp4,video/x-msvideo,video/quicktime" hidden />
+      </label>
+
+      <div class="sample-loader" id="sampleLoaderWrap" style="display:none;">
+        <select id="sampleVideoSelect" class="ctrl-select"></select>
+        <button id="btnLoadSample" class="btn btn-secondary" type="button">Analyze Workspace Video</button>
+      </div>
+
+      <button id="btnManualCalibrate" class="btn btn-outline-amber" type="button" disabled title="Click HIP, KNEE, and ANKLE manually on current/first frame">
+        Manual 3-Pt Calibration
+      </button>
+
+      <div class="export-bar" id="exportBar">
+        <button class="btn btn-export" data-export="csv" disabled title="Download frame-by-frame CSV">CSV</button>
+        <button class="btn btn-export" data-export="excel" disabled title="Download organized Excel workbook">Excel</button>
+        <button class="btn btn-export" data-export="pdf" disabled title="Download scientific PDF biomechanical report">PDF Report</button>
+        <button class="btn btn-export btn-export-video" data-export="video" disabled title="Render & download annotated MP4 video">Annotated Video</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- PROCESSING OVERLAY -->
+  <div id="loadingOverlay" class="loading-overlay" style="display:none;">
+    <div class="loading-card">
+      <div class="spinner"></div>
+      <div id="loadingTitle" class="loading-title">Processing Video Frame-by-Frame...</div>
+      <div id="loadingDesc" class="loading-desc">Extracting native container timestamps, tracking HIP / KNEE / ANKLE physical markers, and computing exact joint kinematics.</div>
+    </div>
+  </div>
+
+  <!-- MAIN WORKSPACE GRID: CENTER PANEL + FIXED RIGHT SIDEBAR -->
+  <div class="workstation-grid">
+    <!-- CENTER / LEFT SCROLLABLE WORKSPACE -->
+    <main class="center-workspace">
+      <!-- EMPTY / UPLOAD HERO STATE -->
+      <section id="emptyStateCard" class="upload-dropzone">
+        <div class="dropzone-inner">
+          <div class="dropzone-icon">
+            <svg width="46" height="46" viewBox="0 0 24 24" fill="none">
+              <path d="M12 16V4M12 4L8 8M12 4L16 8" stroke="#00E5FF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M4 17V18C4 19.1046 4.89543 20 6 20H18C19.1046 20 20 19.1046 20 18V17" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <h2>Upload Sagittal Lower-Limb Movement Video</h2>
+          <p>Drag &amp; drop an <strong>MP4, AVI, or MOV</strong> video with physical markers attached to the <strong>Greater Trochanter (HIP)</strong>, <strong>Lateral Femoral Epicondyle (KNEE)</strong>, and <strong>Lateral Malleolus (ANKLE)</strong>.</p>
+          <div class="dropzone-actions">
+            <label class="btn btn-primary btn-lg" for="videoFileInput">Select Video File</label>
+            <button id="btnHeroSample" class="btn btn-secondary btn-lg" type="button" style="display:none;">Load Reference Video</button>
+          </div>
+          <div class="marker-legend-strip">
+            <span><i class="dot dot-hip"></i> Marker 1: HIP (Greater Trochanter)</span>
+            <span><i class="dot dot-knee"></i> Marker 2: KNEE (Lateral Femoral Epicondyle)</span>
+            <span><i class="dot dot-ankle"></i> Marker 3: ANKLE (Lateral Malleolus)</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIDEO ANALYSIS PANEL -->
+      <section id="videoAnalysisSection" class="panel video-panel" style="display:none;">
+        <div class="panel-header">
+          <div class="panel-title-group">
+            <span class="panel-tag">CENTER PANEL</span>
+            <h2 class="panel-title">Frame-by-Frame Optical Video Analysis</h2>
+            <span id="videoMetaBadge" class="meta-pill">—</span>
+          </div>
+          <div class="overlay-toggles">
+            <label class="toggle-chip"><input type="checkbox" id="chkShowSkeleton" checked /> <span>Skeleton &amp; Angle Arc</span></label>
+            <label class="toggle-chip"><input type="checkbox" id="chkShowLabels" checked /> <span>Marker Labels</span></label>
+            <label class="toggle-chip"><input type="checkbox" id="chkShowTrails" checked /> <span>Motion Trails</span></label>
+          </div>
+        </div>
+
+        <!-- MANUAL CALIBRATION BANNER -->
+        <div id="calibrationBanner" class="calibration-banner" style="display:none;">
+          <div class="cal-steps">
+            <strong>MANUAL CALIBRATION MODE:</strong>
+            <span id="calPromptText">Click <b>#1 HIP (Greater Trochanter)</b> directly on the video frame.</span>
+          </div>
+          <div class="cal-actions">
+            <button id="btnCalReset" class="btn btn-sm btn-secondary" type="button">Reset Clicks</button>
+            <button id="btnCalApply" class="btn btn-sm btn-primary" type="button" disabled>Initialize Tracking</button>
+            <button id="btnCalCancel" class="btn btn-sm btn-ghost" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <!-- TRACKING WARNING BANNER -->
+        <div id="frameWarningBanner" class="warning-banner" style="display:none;"></div>
+
+        <!-- VIEWPORT WITH ZOOM/PAN CONTAINER + VIDEO + VECTOR CANVAS OVERLAY -->
+        <div id="viewportContainer" class="video-viewport">
+          <div id="zoomStage" class="zoom-stage">
+            <video id="analysisVideo" playsinline preload="auto" muted></video>
+            <canvas id="overlayCanvas"></canvas>
+          </div>
+
+          <!-- LIVE TOP-LEFT TELEMETRY HUD -->
+          <div class="viewport-hud-left">
+            <div class="hud-chip">FRAME <strong id="hudFrame">0000</strong></div>
+            <div class="hud-chip">TIME <strong id="hudTime">0.000 s</strong></div>
+            <div class="hud-chip">CONF <strong id="hudConf">—%</strong></div>
+            <div class="hud-chip hud-phase" id="hudPhase">INITIAL POSITION</div>
+          </div>
+
+          <!-- LIVE TOP-RIGHT ANGLE READOUT -->
+          <div class="viewport-hud-right">
+            <div class="hud-angle-box">
+              <div class="hud-angle-label">KNEE FLEXION</div>
+              <div class="hud-angle-val" id="hudFlexion">—°</div>
+              <div class="hud-angle-sub">Included: <span id="hudIncluded">—°</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIDEO TRANSPORT, TIMELINE SLIDER & ZOOM CONTROLS -->
+        <div class="transport-bar">
+          <div class="timeline-row">
+            <input id="frameSlider" type="range" min="0" max="100" value="0" step="1" class="timeline-slider" />
+            <div id="timelineFlagTrack" class="timeline-flag-track" title="Teal = Completed Repetitions | Amber/Red = Partial Occlusion or Lost Marker Frames"></div>
+          </div>
+
+          <div class="transport-controls-row">
+            <div class="transport-left">
+              <button id="btnPlayPause" class="btn btn-transport btn-play" type="button" title="Play / Pause (Space)">▶ Play</button>
+              <button id="btnPrevFrame" class="btn btn-transport" type="button" title="Previous Frame (Left Arrow)">⏮ -1F</button>
+              <button id="btnNextFrame" class="btn btn-transport" type="button" title="Next Frame (Right Arrow)">+1F ⏭</button>
+              <button id="btnReplay" class="btn btn-transport" type="button" title="Replay from Frame 0">⟲ Replay</button>
+            </div>
+
+            <div class="transport-center">
+              <label class="ctrl-label" for="speedSelect">Speed</label>
+              <select id="speedSelect" class="ctrl-select ctrl-select-sm">
+                <option value="0.1">0.10×</option>
+                <option value="0.25">0.25×</option>
+                <option value="0.5">0.50×</option>
+                <option value="1" selected>1.00×</option>
+                <option value="1.5">1.50×</option>
+                <option value="2">2.00×</option>
+              </select>
+            </div>
+
+            <div class="transport-right">
+              <span class="ctrl-label">Zoom</span>
+              <button id="btnZoomOut" class="btn btn-transport btn-sm" type="button" title="Zoom Out">−</button>
+              <span id="zoomReadout" class="zoom-readout">1.0×</span>
+              <button id="btnZoomIn" class="btn btn-transport btn-sm" type="button" title="Zoom In (or scroll wheel on video)">+</button>
+              <button id="btnZoomReset" class="btn btn-transport btn-sm" type="button" title="Reset Zoom & Pan">Reset</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- DEDICATED INTERACTIVE GRAPHS & CYCLE ANALYSIS SECTION -->
+      <section id="graphsAnalysisSection" class="graphs-section" style="display:none;">
+        <div class="section-banner">
+          <div>
+            <span class="panel-tag">BIOMECHANICAL TELEMETRY &amp; SIGNAL VISUALIZATION</span>
+            <h2 class="panel-title">Interactive Kinematic Graphs &amp; Cycle Detection</h2>
+          </div>
+          <div class="graph-hint">Click any point on any graph to seek the video to that exact frame and update live measurements.</div>
+        </div>
+
+        <div class="graphs-stack">
+          <div class="panel graph-card">
+            <div id="plotAngle" class="plotly-box"></div>
+          </div>
+          <div class="graphs-two-col">
+            <div class="panel graph-card">
+              <div id="plotVelocity" class="plotly-box"></div>
+            </div>
+            <div class="panel graph-card">
+              <div id="plotAcceleration" class="plotly-box"></div>
+            </div>
+          </div>
+          <div class="graphs-two-col">
+            <div class="panel graph-card">
+              <div id="plotTrajectory" class="plotly-box plotly-tall"></div>
+            </div>
+            <div class="panel graph-card">
+              <div id="plotRepetitions" class="plotly-box plotly-tall"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- REPETITION TABLE & MOVEMENT QUALITY AUDIT -->
+        <div class="tables-two-col">
+          <div class="panel table-panel">
+            <div class="panel-header-compact">
+              <h3>Completed Repetition Cycles</h3>
+              <span class="sub-note">Incomplete movements strictly excluded</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="repetitionTable">
+                <thead>
+                  <tr>
+                    <th>Rep</th>
+                    <th>Max Flexion</th>
+                    <th>Min Flexion</th>
+                    <th>ROM</th>
+                    <th>Duration</th>
+                    <th>Flex / Ext</th>
+                    <th>Symmetry</th>
+                    <th>Seek</th>
+                  </tr>
+                </thead>
+                <tbody id="repetitionTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel table-panel">
+            <div class="panel-header-compact">
+              <h3>Movement Quality &amp; Scientific Validation</h3>
+              <span class="sub-note">Objective Metrics vs. Heuristic Scores</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="qualityAuditTable">
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Biomechanical Indicator</th>
+                    <th>Value</th>
+                  </tr>
+                </thead>
+                <tbody id="qualityAuditBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SCIENTIFIC LIMITATION NOTICE -->
+        <div class="scientific-disclaimer">
+          <strong>2D Sagittal-Plane Biomechanical Limitation:</strong>
+          This system performs 2D planar analysis using single-camera skin/garment-mounted optical markers. Measurements are estimates subject to camera perspective, out-of-plane rotation/abduction, anatomical marker placement, and soft-tissue artifact (STA). Missing or occluded marker frames are flagged explicitly and never replaced with fabricated coordinates. Do not use as clinically validated 3D diagnostic outcomes.
+        </div>
+      </section>
+    </main>
+
+    <!-- FIXED RIGHT SIDEBAR – LIVE MEASUREMENTS -->
+    <aside class="right-sidebar">
+      <div class="sidebar-header">
+        <span class="sidebar-dot"></span>
+        <h2>LIVE MEASUREMENTS</h2>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- SECTION 1 – CURRENT FRAME -->
+        <section class="sb-section">
+          <div class="sb-section-title">SECTION 1 — CURRENT FRAME</div>
+          <div class="metric-grid-2">
+            <div class="metric-card">
+              <div class="m-label">Frame Number</div>
+              <div class="m-val" id="sbFrameNum">—</div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Timestamp</div>
+              <div class="m-val"><span id="sbTimestamp">—</span><span class="m-unit">s</span></div>
+            </div>
+            <div class="metric-card highlight-cyan">
+              <div class="m-label">Knee Flexion Angle</div>
+              <div class="m-val"><span id="sbFlexionAngle">—</span><span class="m-unit">°</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Included Knee Angle</div>
+              <div class="m-val"><span id="sbIncludedAngle">—</span><span class="m-unit">°</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Angular Velocity</div>
+              <div class="m-val"><span id="sbInstVelocity">—</span><span class="m-unit">°/s</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Angular Acceleration</div>
+              <div class="m-val"><span id="sbInstAccel">—</span><span class="m-unit">°/s²</span></div>
+            </div>
+          </div>
+          <div class="phase-strip">
+            <span class="m-label">Movement Phase</span>
+            <span id="sbPhaseBadge" class="phase-pill">—</span>
+          </div>
+        </section>
+
+        <!-- SECTION 2 – RANGE OF MOTION -->
+        <section class="sb-section">
+          <div class="sb-section-title">SECTION 2 — RANGE OF MOTION</div>
+          <div class="metric-grid-2">
+            <div class="metric-card">
+              <div class="m-label">Maximum Flexion</div>
+              <div class="m-val"><span id="sbMaxFlexion">—</span><span class="m-unit">°</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Minimum Flexion</div>
+              <div class="m-val"><span id="sbMinFlexion">—</span><span class="m-unit">°</span></div>
+            </div>
+            <div class="metric-card highlight-teal">
+              <div class="m-label">Total ROM</div>
+              <div class="m-val"><span id="sbTotalRom">—</span><span class="m-unit">°</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Average Knee Angle</div>
+              <div class="m-val"><span id="sbAvgAngle">—</span><span class="m-unit">°</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Initial Angle</div>
+              <div class="m-val"><span id="sbInitialAngle">—</span><span class="m-unit">°</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Final Angle</div>
+              <div class="m-val"><span id="sbFinalAngle">—</span><span class="m-unit">°</span></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 3 – MOVEMENT SPEED -->
+        <section class="sb-section">
+          <div class="sb-section-title">SECTION 3 — MOVEMENT SPEED</div>
+          <div class="metric-grid-2">
+            <div class="metric-card">
+              <div class="m-label">Current Angular Vel</div>
+              <div class="m-val"><span id="sbCurrVel2">—</span><span class="m-unit">°/s</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Max Flexion Vel (+)</div>
+              <div class="m-val"><span id="sbMaxVel">—</span><span class="m-unit">°/s</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Min (Peak Ext) Vel (−)</div>
+              <div class="m-val"><span id="sbMinVel">—</span><span class="m-unit">°/s</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Avg Speed |ω| (Signed)</div>
+              <div class="m-val m-val-sm"><span id="sbAvgVel">—</span><span class="m-unit">°/s</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Max Angular Accel</div>
+              <div class="m-val m-val-sm"><span id="sbMaxAcc">—</span><span class="m-unit">°/s²</span></div>
+            </div>
+            <div class="metric-card">
+              <div class="m-label">Min / Avg |α| Accel</div>
+              <div class="m-val m-val-xs"><span id="sbMinAvgAcc">—</span></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 4 – MOVEMENT PERFORMANCE -->
+        <section class="sb-section">
+          <div class="sb-section-title">SECTION 4 — MOVEMENT PERFORMANCE</div>
+          <div class="kv-list">
+            <div class="kv-row"><span>Total Video / Active Dur</span><strong id="sbTotalDuration">—</strong></div>
+            <div class="kv-row"><span>Flexion Phase Duration</span><strong id="sbFlexDuration">—</strong></div>
+            <div class="kv-row"><span>Extension Phase Duration</span><strong id="sbExtDuration">—</strong></div>
+            <div class="kv-row"><span>Time to Maximum Flexion</span><strong id="sbTimeToMax">—</strong></div>
+            <div class="kv-row"><span>Completed Repetitions</span><strong id="sbNumReps" class="text-cyan">—</strong></div>
+            <div class="kv-row"><span>Smoothness (SPARC / Score)</span><strong id="sbSmoothness">—</strong></div>
+            <div class="kv-row"><span>ROM Consistency (CV / Score)</span><strong id="sbRomConsistency">—</strong></div>
+          </div>
+        </section>
+
+        <!-- SECTION 5 – MARKER COORDINATES -->
+        <section class="sb-section">
+          <div class="sb-section-title">SECTION 5 — MARKER COORDINATES</div>
+          <table class="marker-table">
+            <thead>
+              <tr>
+                <th>Marker</th>
+                <th>X Coord</th>
+                <th>Y Coord</th>
+                <th>Confidence</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr id="rowMarkerHIP">
+                <td><span class="dot dot-hip"></span><strong>HIP</strong></td>
+                <td id="hipX" class="mono">—</td>
+                <td id="hipY" class="mono">—</td>
+                <td id="hipConf" class="mono">—</td>
+              </tr>
+              <tr id="rowMarkerKNEE">
+                <td><span class="dot dot-knee"></span><strong>KNEE</strong></td>
+                <td id="kneeX" class="mono">—</td>
+                <td id="kneeY" class="mono">—</td>
+                <td id="kneeConf" class="mono">—</td>
+              </tr>
+              <tr id="rowMarkerANKLE">
+                <td><span class="dot dot-ankle"></span><strong>ANKLE</strong></td>
+                <td id="ankleX" class="mono">—</td>
+                <td id="ankleY" class="mono">—</td>
+                <td id="ankleConf" class="mono">—</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="anatomical-footnote">
+            HIP: Greater Trochanter &bull; KNEE: Lateral Femoral Epicondyle &bull; ANKLE: Lateral Malleolus
+          </div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
