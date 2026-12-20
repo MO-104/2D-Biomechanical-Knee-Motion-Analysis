@@ -12,8 +12,9 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Runtime session outputs & uploaded user media
+# Runtime session outputs, local academic report assets & uploaded user media
 analysis_storage/
+report_assets/
 
 # Personal / subject movement recordings (excluded for privacy)
 *.mp4

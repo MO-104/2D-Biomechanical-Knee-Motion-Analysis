@@ -15,6 +15,12 @@ import numpy as np
 
 from .models import MARKER_METADATA, FrameRecord, VideoMetadata
 
+# Prevent OpenCV from spawning dozens of threads on multi-core container hosts with small RAM/vCPU quotas
+try:
+    cv2.setNumThreads(int(os.environ.get("OPENCV_NUM_THREADS", "2")))
+except Exception:
+    pass
+
 SUPPORTED_EXTENSIONS = {".mp4", ".avi", ".mov"}
 
 
@@ -218,10 +224,12 @@ def create_browser_preview_mp4(
         vf_filter,
         "-c:v",
         "libx264",
+        "-threads",
+        "2",
         "-preset",
-        "veryfast",
+        "ultrafast",
         "-crf",
-        "20",
+        "22",
         "-pix_fmt",
         "yuv420p",
         "-g",
@@ -520,7 +528,7 @@ def export_annotated_video(
         pix_fmt_out="yuv420p",
         quality=None,
         ffmpeg_log_level="error",
-        output_params=["-crf", "19", "-preset", "fast", "-movflags", "+faststart"],
+        output_params=["-threads", "2", "-crf", "21", "-preset", "ultrafast", "-movflags", "+faststart"],
     )
     writer.send(None)
 

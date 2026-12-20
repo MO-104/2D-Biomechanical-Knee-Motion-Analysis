@@ -11,6 +11,7 @@ from typing import Dict, List, Optional
 import uuid
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -135,7 +136,8 @@ async def analyze_uploaded_video(
         await file.close()
 
     try:
-        session = engine.analyze_video(
+        session = await run_in_threadpool(
+            engine.analyze_video,
             video_path=saved_path,
             detector_mode=detector_mode,
             cutoff_hz=max(1.0, min(25.0, float(cutoff_hz))),
@@ -257,7 +259,8 @@ def download_export(session_id: str, kind: str) -> FileResponse:
 
 
 def main() -> None:
-    default_host = os.environ.get("HOST", "127.0.0.1")
+    raw_host = os.environ.get("HOST", "127.0.0.1").strip()
+    default_host = "::" if raw_host == "[::]" else raw_host
     default_port = int(os.environ.get("PORT", "8000"))
     parser = argparse.ArgumentParser(description="Run 2D Biomechanical Knee Motion Analysis Server")
     parser.add_argument("--host", default=default_host, help=f"Bind host (default: {default_host})")
