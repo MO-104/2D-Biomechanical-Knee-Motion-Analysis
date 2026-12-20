@@ -7,10 +7,11 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Dict, List, Optional
+import threading
+from typing import Any, Dict, List, Optional
 import uuid
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -46,6 +47,7 @@ UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 MAX_UPLOAD_MB = float(os.environ.get("MAX_UPLOAD_MB", "150"))
 
 engine = KneeAnalysisEngine(storage_root=STORAGE_DIR / "sessions")
+ANALYSIS_JOBS: Dict[str, Dict[str, Any]] = {}
 
 app = FastAPI(
     title="2D Biomechanical Knee Motion Analysis System",
@@ -102,6 +104,7 @@ async def analyze_uploaded_video(
     file: UploadFile = File(...),
     detector_mode: str = Form("auto"),
     cutoff_hz: float = Form(6.0),
+    async_job: bool = Query(False),
 ) -> dict:
     """Accept an uploaded MP4, AVI, or MOV video and run complete biomechanical analysis."""
     if not file.filename:
@@ -135,18 +138,56 @@ async def analyze_uploaded_video(
     finally:
         await file.close()
 
+    orig_filename = Path(file.filename).name
+    clamped_cutoff = max(1.0, min(25.0, float(cutoff_hz)))
+
+    if async_job:
+        job_id = uuid.uuid4().hex[:12]
+        ANALYSIS_JOBS[job_id] = {"job_id": job_id, "status": "processing"}
+
+        def _worker() -> None:
+            try:
+                sess = engine.analyze_video(
+                    video_path=saved_path,
+                    detector_mode=detector_mode,
+                    cutoff_hz=clamped_cutoff,
+                )
+                sess.video_metadata.filename = orig_filename
+                ANALYSIS_JOBS[job_id] = {
+                    "job_id": job_id,
+                    "status": "completed",
+                    "result": sess.to_api_payload(),
+                }
+            except Exception as exc:
+                ANALYSIS_JOBS[job_id] = {
+                    "job_id": job_id,
+                    "status": "failed",
+                    "detail": f"Video analysis failed: {exc}",
+                }
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"job_id": job_id, "status": "processing"}
+
     try:
         session = await run_in_threadpool(
             engine.analyze_video,
             video_path=saved_path,
             detector_mode=detector_mode,
-            cutoff_hz=max(1.0, min(25.0, float(cutoff_hz))),
+            cutoff_hz=clamped_cutoff,
         )
         # Keep original uploaded filename in metadata for clean user display & reports
-        session.video_metadata.filename = Path(file.filename).name
+        session.video_metadata.filename = orig_filename
         return session.to_api_payload()
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Video analysis failed: {exc}") from exc
+
+
+@app.get("/api/jobs/{job_id}")
+def get_analysis_job_status(job_id: str) -> dict:
+    job = ANALYSIS_JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Analysis job '{job_id}' not found.")
+    return job
 
 
 @app.post("/api/analyze/sample")

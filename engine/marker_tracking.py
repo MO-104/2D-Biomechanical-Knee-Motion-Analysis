@@ -95,13 +95,26 @@ class ConstantVelocityKalman2D:
 
 
 def _extract_square_patch(gray: np.ndarray, cx: float, cy: float, half_size: int) -> np.ndarray:
-    """Extract border-padded square patch centered at integer-rounded (cx, cy)."""
+    """Extract border-padded square patch centered at integer-rounded (cx, cy) without copying full frame."""
     h, w = gray.shape[:2]
     ix, iy = int(round(cx)), int(round(cy))
-    pad = half_size + 2
-    padded = cv2.copyMakeBorder(gray, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
-    px, py = ix + pad, iy + pad
-    return padded[py - half_size : py + half_size + 1, px - half_size : px + half_size + 1].copy()
+    x0, x1 = ix - half_size, ix + half_size + 1
+    y0, y1 = iy - half_size, iy + half_size + 1
+    if x0 >= 0 and y0 >= 0 and x1 <= w and y1 <= h:
+        return gray[y0:y1, x0:x1].copy()
+    sx0, sx1 = max(0, x0), min(w, x1)
+    sy0, sy1 = max(0, y0), min(h, y1)
+    if sx0 >= sx1 or sy0 >= sy1:
+        return np.zeros((2 * half_size + 1, 2 * half_size + 1), dtype=gray.dtype)
+    sub = gray[sy0:sy1, sx0:sx1]
+    return cv2.copyMakeBorder(
+        sub,
+        max(0, -y0),
+        max(0, y1 - h),
+        max(0, -x0),
+        max(0, x1 - w),
+        cv2.BORDER_REPLICATE,
+    )
 
 
 def _build_reference_model(
@@ -173,22 +186,36 @@ def _fb_optical_flow_displacement(
     max_fb_err: float = 2.2,
 ) -> Tuple[Optional[Tuple[float, float]], int, float]:
     """
-    Track a set of 2D points from prev_gray -> curr_gray with forward-backward
-    consistency check. Returns (median_dx_dy, valid_count, mad_dispersion).
+    Track a set of 2D points from prev_gray -> curr_gray inside a bounded local ROI
+    (avoiding full-HD pyramid builds) with forward-backward consistency check.
     """
     if pts_prev.size == 0:
         return None, 0, 99.0
 
-    p0 = pts_prev.reshape(-1, 1, 2).astype(np.float32)
+    pts2d = pts_prev.reshape(-1, 2).astype(np.float32)
+    h, w = prev_gray.shape[:2]
+    margin = 165
+    x0 = max(0, int(np.floor(np.min(pts2d[:, 0]))) - margin)
+    y0 = max(0, int(np.floor(np.min(pts2d[:, 1]))) - margin)
+    x1 = min(w, int(np.ceil(np.max(pts2d[:, 0]))) + margin)
+    y1 = min(h, int(np.ceil(np.max(pts2d[:, 1]))) + margin)
+    if x1 - x0 < 32 or y1 - y0 < 32:
+        return None, 0, 99.0
+
+    prev_roi = prev_gray[y0:y1, x0:x1]
+    curr_roi = curr_gray[y0:y1, x0:x1]
+    offset = np.array([[x0, y0]], dtype=np.float32)
+    p0 = (pts2d - offset).reshape(-1, 1, 2)
+
     lk_params = dict(
         winSize=(25, 25),
         maxLevel=3,
         criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 25, 0.02),
     )
-    p1, st1, _ = cv2.calcOpticalFlowPyrLK(prev_gray, curr_gray, p0, None, **lk_params)
+    p1, st1, _ = cv2.calcOpticalFlowPyrLK(prev_roi, curr_roi, p0, None, **lk_params)
     if p1 is None or st1 is None:
         return None, 0, 99.0
-    p0_back, st2, _ = cv2.calcOpticalFlowPyrLK(curr_gray, prev_gray, p1, None, **lk_params)
+    p0_back, st2, _ = cv2.calcOpticalFlowPyrLK(curr_roi, prev_roi, p1, None, **lk_params)
     if p0_back is None or st2 is None:
         return None, 0, 99.0
 

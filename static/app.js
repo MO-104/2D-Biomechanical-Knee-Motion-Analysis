@@ -440,6 +440,7 @@
   // Populate static summary metrics (Sections 2, 3, 4), Repetition Table, Quality Audit, Timeline Track, and 5 Graphs
   function populateSessionDashboard(data) {
     session = data;
+    window.__lastSession = data;
     currentFrameIdx = 0;
 
     el("emptyStateCard").style.display = "none";
@@ -754,12 +755,28 @@
       "Decoding frames, detecting HIP / KNEE / ANKLE physical markers, running multi-cue optical tracking, and computing sagittal kinematics."
     );
     try {
-      const resp = await fetch("/api/analyze/upload", {
+      const resp = await fetch("/api/analyze/upload?async_job=true", {
         method: "POST",
         body: formData,
       });
-      const payload = await resp.json();
+      let payload = await resp.json();
       if (!resp.ok) throw new Error(payload.detail || "Upload analysis failed.");
+
+      if (payload.job_id && payload.status === "processing") {
+        el("loadingTitle").textContent = `Processing ${file.name} on Biomechanics Engine...`;
+        while (payload.status === "processing") {
+          await new Promise((r) => setTimeout(r, 1500));
+          const pollResp = await fetch(`/api/jobs/${payload.job_id}`);
+          const pollData = await pollResp.json();
+          if (!pollResp.ok) throw new Error(pollData.detail || "Job status check failed.");
+          if (pollData.status === "failed") throw new Error(pollData.detail || "Video analysis failed.");
+          if (pollData.status === "completed" && pollData.result) {
+            payload = pollData.result;
+            break;
+          }
+        }
+      }
+
       exitManualCalibrationMode();
       populateSessionDashboard(payload);
     } catch (err) {
