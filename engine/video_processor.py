@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 import os
-import subprocess
 from pathlib import Path
+import shutil
+import subprocess
 from typing import Callable, Iterator, List, Optional, Tuple
 
 import cv2
@@ -202,7 +203,10 @@ def create_browser_preview_mp4(
     dst = Path(output_mp4_path)
     dst.parent.mkdir(parents=True, exist_ok=True)
 
-    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    try:
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        ffmpeg_exe = shutil.which("ffmpeg") or "ffmpeg"
     # Ensure even dimensions required by yuv420p H.264
     vf_filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
     cmd = [

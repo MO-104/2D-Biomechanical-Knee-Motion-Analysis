@@ -58,6 +58,10 @@ The system processes uploaded lower-limb movement videos (`MP4`, `AVI`, `MOV`) f
 ```text
 2D-Biomechanical-Knee-Motion-Analysis/
 ├── app.py                         # FastAPI application server & CLI entrypoint
+├── Dockerfile                     # Production container image (OpenCV + FFmpeg + FastAPI)
+├── .dockerignore                  # Container build exclusions
+├── render.yaml                    # Render Docker web-service deployment blueprint
+├── .env.example                   # Environment variable configuration template
 ├── requirements.txt               # Python dependencies
 ├── run.bat                        # Windows convenience launcher
 ├── README.md                      # Project documentation
@@ -129,6 +133,17 @@ Open **http://127.0.0.1:8000** in a modern web browser (Chrome, Edge, or Firefox
 ```bash
 pytest -v
 ```
+
+### Docker & Cloud Deployment
+
+Build and run with Docker locally (exposes port `7860` by default, configurable via `PORT`):
+
+```bash
+docker build -t knee-biomechanics-2d .
+docker run --rm -p 7860:7860 knee-biomechanics-2d
+```
+
+Open **http://127.0.0.1:7860**. The same `Dockerfile` deploys directly to **Hugging Face Spaces (Docker SDK)** and **Render (Docker Web Service via `render.yaml`)**.
 
 ---
 

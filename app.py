@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import shutil
+import tempfile
 from typing import Dict, List, Optional
 import uuid
 
@@ -20,9 +22,27 @@ from engine.video_processor import SUPPORTED_EXTENSIONS
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
-STORAGE_DIR = BASE_DIR / "analysis_storage"
+
+
+def _resolve_storage_dir() -> Path:
+    env_dir = os.environ.get("KNEE_STORAGE_DIR", "").strip()
+    candidate = Path(env_dir) if env_dir else (BASE_DIR / "analysis_storage")
+    try:
+        candidate.mkdir(parents=True, exist_ok=True)
+        probe = candidate / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return candidate
+    except OSError:
+        fallback = Path(tempfile.gettempdir()) / "knee_analysis_storage"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+STORAGE_DIR = _resolve_storage_dir()
 UPLOADS_DIR = STORAGE_DIR / "uploads"
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+MAX_UPLOAD_MB = float(os.environ.get("MAX_UPLOAD_MB", "150"))
 
 engine = KneeAnalysisEngine(storage_root=STORAGE_DIR / "sessions")
 
@@ -94,9 +114,23 @@ async def analyze_uploaded_video(
 
     safe_name = f"{uuid.uuid4().hex[:8]}_{Path(file.filename).name}"
     saved_path = UPLOADS_DIR / safe_name
+    max_bytes = int(MAX_UPLOAD_MB * 1024 * 1024)
+    written = 0
     try:
         with saved_path.open("wb") as out_f:
-            shutil.copyfileobj(file.file, out_f)
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > max_bytes:
+                    out_f.close()
+                    saved_path.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Uploaded video exceeds {MAX_UPLOAD_MB:.0f} MB limit.",
+                    )
+                out_f.write(chunk)
     finally:
         await file.close()
 
@@ -223,9 +257,11 @@ def download_export(session_id: str, kind: str) -> FileResponse:
 
 
 def main() -> None:
+    default_host = os.environ.get("HOST", "127.0.0.1")
+    default_port = int(os.environ.get("PORT", "8000"))
     parser = argparse.ArgumentParser(description="Run 2D Biomechanical Knee Motion Analysis Server")
-    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
+    parser.add_argument("--host", default=default_host, help=f"Bind host (default: {default_host})")
+    parser.add_argument("--port", type=int, default=default_port, help=f"Bind port (default: {default_port})")
     args = parser.parse_args()
     print(f"\n[KneeBiomechLab] Starting 2D Knee Motion Analysis System at http://{args.host}:{args.port}\n")
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")

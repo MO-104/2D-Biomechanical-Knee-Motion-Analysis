@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: biomechanical-knee-motion-analysis
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: KNEE_STORAGE_DIR
+        value: /tmp/knee_analysis_storage
+      - key: MAX_UPLOAD_MB
+        value: "150"

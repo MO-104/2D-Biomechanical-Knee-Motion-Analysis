@@ -6,9 +6,11 @@ import io
 import math
 from pathlib import Path
 import sys
+import tempfile
 
 import cv2
 from fastapi.testclient import TestClient
+import imageio_ffmpeg
 import numpy as np
 import openpyxl
 import pandas as pd
@@ -132,6 +134,85 @@ def test_velocity_sign_and_incomplete_cycle_exclusion():
     assert len(reps) == 1
     assert math.isclose(reps[0].max_flexion_deg, 90.0, abs_tol=1.2)
     assert math.isclose(reps[0].rom_deg, 90.0, abs_tol=1.5)
+
+
+def test_synthetic_video_upload_calibration_and_all_exports():
+    """Self-contained E2E upload, OpenCV+FFmpeg transcoding, auto-tracking, manual calibration, and 4-format export test."""
+    w, h, fps, n_frames = 540, 780, 30.0, 75
+    with tempfile.TemporaryDirectory() as tmpdir:
+        vid_path = Path(tmpdir) / "synthetic_leg_cycle.mp4"
+        writer = imageio_ffmpeg.write_frames(
+            str(vid_path),
+            size=(w, h),
+            fps=fps,
+            codec="libx264",
+            pix_fmt_in="rgb24",
+            pix_fmt_out="yuv420p",
+            ffmpeg_log_level="error",
+            output_params=["-crf", "18", "-preset", "ultrafast"],
+        )
+        writer.send(None)
+        hx, hy = 250, 140
+        kx, ky = 270, 410
+        l_shank = 250.0
+        for i in range(n_frames):
+            t = i / fps
+            # Complete 0° -> 85° -> 0° flexion cycle over 2.0s + 0.5s rest
+            flex_deg = 42.5 * (1.0 - math.cos(2.0 * math.pi * t / 2.0)) if t <= 2.0 else 0.0
+            thigh_ang = math.atan2(ky - hy, kx - hx)
+            shank_ang = thigh_ang + math.radians(flex_deg)
+            ax = int(round(kx + l_shank * math.cos(shank_ang)))
+            ay = int(round(ky + l_shank * math.sin(shank_ang)))
+
+            frame = np.full((h, w, 3), 42, dtype=np.uint8)
+            for mx, my in ((hx, hy), (kx, ky), (ax, ay)):
+                cv2.rectangle(frame, (mx - 30, my - 30), (mx + 30, my + 30), (238, 238, 238), -1)
+                cv2.circle(frame, (mx, my), 11, (18, 18, 18), -1, cv2.LINE_AA)
+            writer.send(frame)
+        writer.close()
+
+        client = TestClient(app)
+        with vid_path.open("rb") as f_up:
+            r_up = client.post(
+                "/api/analyze/upload",
+                files={"file": ("synthetic_leg_cycle.mp4", f_up, "video/mp4")},
+                data={"detector_mode": "auto", "cutoff_hz": "6.0"},
+            )
+        assert r_up.status_code == 200, r_up.text
+        data = r_up.json()
+        sid = data["session_id"]
+        assert data["video"]["total_frames"] == n_frames
+        assert data["tracking"]["auto_detection_succeeded"] is True
+        assert data["summary"]["has_valid_data"] is True
+        assert data["summary"]["duration"]["completed_cycles"] == 1
+        assert 80.0 <= data["summary"]["rom"]["max_flexion_deg"] <= 90.0
+
+        # HTTP Byte-Range streaming check
+        assert client.get(f"/api/sessions/{sid}/preview.mp4", headers={"Range": "bytes=0-511"}).status_code == 206
+
+        # Manual 3-point calibration check
+        m0 = data["frames"][0]["markers"]
+        r_cal = client.post(
+            f"/api/sessions/{sid}/calibrate",
+            json={
+                "frame_index": 0,
+                "markers": {
+                    "HIP": [m0["HIP"]["x"], m0["HIP"]["y"]],
+                    "KNEE": [m0["KNEE"]["x"], m0["KNEE"]["y"]],
+                    "ANKLE": [m0["ANKLE"]["x"], m0["ANKLE"]["y"]],
+                },
+                "cutoff_hz": 6.0,
+            },
+        )
+        assert r_cal.status_code == 200
+        assert r_cal.json()["tracking"]["initialization_method"] == "manual_calibration"
+
+        # All 4 export formats check
+        assert len(pd.read_csv(io.BytesIO(client.get(f"/api/sessions/{sid}/export/csv").content))) == n_frames
+        wb = openpyxl.load_workbook(io.BytesIO(client.get(f"/api/sessions/{sid}/export/excel").content))
+        assert "Frame Measurements" in wb.sheetnames
+        assert client.get(f"/api/sessions/{sid}/export/pdf").content[:5] == b"%PDF-"
+        assert len(client.get(f"/api/sessions/{sid}/export/video").content) > 15_000
 
 
 @pytest.mark.skipif(
